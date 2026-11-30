@@ -120,7 +120,7 @@ bool see_ge(const Position& pos, Move move, int threshold) {
 } // namespace
 
 void Search::History::clear() {
-    std::memset(this, 0, sizeof(*this));
+    *this = History{};
 }
 
 void Search::init() {

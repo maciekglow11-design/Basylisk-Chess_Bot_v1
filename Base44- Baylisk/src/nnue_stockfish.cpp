@@ -19,6 +19,16 @@
 #include <utility>
 #include <vector>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define BASYLISK_HAS_SSE2 1
+#endif
+
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#define BASYLISK_HAS_AVX2_DISPATCH 1
+#endif
+
 namespace NNUE::Stockfish2026 {
 namespace {
 
@@ -631,9 +641,67 @@ int layer_stack(const Position& pos) {
     return network.layerStackIndex[rawIndex];
 }
 
-int32_t dot_product(const int8_t* weights, const uint8_t* input, int count) {
+#if defined(BASYLISK_HAS_AVX2_DISPATCH)
+__attribute__((target("avx2")))
+int32_t dot_product_avx2(const int8_t* weights, const uint8_t* input, int count) {
+    const __m256i ones = _mm256_set1_epi16(1);
+    __m256i vectorSum = _mm256_setzero_si256();
+    int index = 0;
+    for (; index + 32 <= count; index += 32) {
+        const __m256i packedWeights = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(weights + index));
+        const __m256i packedInput = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(input + index));
+        const __m256i pairs = _mm256_maddubs_epi16(packedInput, packedWeights);
+        vectorSum = _mm256_add_epi32(vectorSum, _mm256_madd_epi16(pairs, ones));
+    }
+
+    alignas(32) int32_t partial[8];
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(partial), vectorSum);
     int32_t sum = 0;
-    for (int index = 0; index < count; ++index)
+    for (int lane : partial)
+        sum += lane;
+    for (; index < count; ++index)
+        sum += int32_t(weights[index]) * int32_t(input[index]);
+    return sum;
+}
+
+bool avx2_available() {
+    static const bool supported = [] {
+        __builtin_cpu_init();
+        return __builtin_cpu_supports("avx2");
+    }();
+    return supported;
+}
+#endif
+
+int32_t dot_product(const int8_t* weights, const uint8_t* input, int count) {
+#if defined(BASYLISK_HAS_AVX2_DISPATCH)
+    if (avx2_available())
+        return dot_product_avx2(weights, input, count);
+#endif
+    int32_t sum = 0;
+    int index = 0;
+#if defined(BASYLISK_HAS_SSE2)
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i ones = _mm_set1_epi16(1);
+    __m128i vectorSum = zero;
+    for (; index + 8 <= count; index += 8) {
+        const __m128i packedWeights = _mm_loadl_epi64(
+            reinterpret_cast<const __m128i*>(weights + index));
+        const __m128i weightSigns = _mm_cmpgt_epi8(zero, packedWeights);
+        const __m128i weightWords = _mm_unpacklo_epi8(packedWeights, weightSigns);
+        const __m128i packedInput = _mm_loadl_epi64(
+            reinterpret_cast<const __m128i*>(input + index));
+        const __m128i inputWords = _mm_unpacklo_epi8(packedInput, zero);
+        const __m128i products = _mm_mullo_epi16(weightWords, inputWords);
+        vectorSum = _mm_add_epi32(vectorSum, _mm_madd_epi16(products, ones));
+    }
+    alignas(16) int32_t partial[4];
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(partial), vectorSum);
+    sum = partial[0] + partial[1] + partial[2] + partial[3];
+#endif
+    for (; index < count; ++index)
         sum += int32_t(weights[index]) * int32_t(input[index]);
     return sum;
 }
@@ -650,13 +718,9 @@ uint8_t clipped_activation(int32_t value, int weightScaleBits) {
 
 int propagate(const NetworkStack& stack, const uint8_t* transformed) {
     int32_t fc0[kL2];
-    std::copy(stack.fc0Bias.begin(), stack.fc0Bias.end(), fc0);
-    for (int input = 0; input < kL1; ++input) {
-        if (!transformed[input])
-            continue;
-        for (int output = 0; output < kL2; ++output)
-            fc0[output] += int32_t(stack.fc0Weights[std::size_t(output) * kL1 + input])
-                * transformed[input];
+    for (int output = 0; output < kL2; ++output) {
+        const int8_t* weights = stack.fc0Weights.data() + std::size_t(output) * kL1;
+        fc0[output] = stack.fc0Bias[output] + dot_product(weights, transformed, kL1);
     }
 
     uint8_t fc0Activations[kL2 * 2];

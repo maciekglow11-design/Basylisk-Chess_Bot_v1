@@ -507,7 +507,8 @@ namespace NNUE {
 
     int evaluate(const Position& pos) {
         if (Stockfish2026::is_loaded())
-            return Stockfish2026::evaluate(pos);
+            // Stockfish NNUE uses 208 internal units per pawn; search uses 100 cp.
+            return Stockfish2026::evaluate(pos) * 100 / kPawnValue;
         if (!networkLoaded)
             return 0;
 

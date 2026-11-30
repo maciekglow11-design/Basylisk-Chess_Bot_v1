@@ -132,8 +132,10 @@ namespace Eval {
         };
         // NNUE does not encode castling rights, so add their value on top.
         if (NNUE::is_loaded()) {
-            int eval = NNUE::evaluate(pos) + castlingBonus[WHITE] - castlingBonus[BLACK];
-            return (pos.side_to_move() == WHITE) ? eval : -eval;
+            const int castlingEval = castlingBonus[WHITE] - castlingBonus[BLACK];
+            // NNUE already returns a side-to-move score; orient only the handcrafted bonus.
+            return NNUE::evaluate(pos)
+                + (pos.side_to_move() == WHITE ? castlingEval : -castlingEval);
         }
 
         int score[2] = {0, 0};

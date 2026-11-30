@@ -4,12 +4,16 @@
 #include "eval.h"
 #include "movegen.h"
 #include "nnue.h"
+#include "tbprobe.h"
 #include <charconv>
 #include <iostream>
 #include <new>
 #include <sstream>
 #include <string>
 #include <thread>
+
+// Zadeklarowane w search.cpp: limit liczby bierek dla probe Syzygy.
+extern int TBCardinality;
 
 namespace {
 
@@ -88,6 +92,8 @@ void UCI::loop() {
             print_line("option name EvalFile type string default eval.nnue");
             print_line("option name BookFile type string default book.bin");
             print_line("option name OwnBook type check default true");
+            print_line("option name SyzygyPath type string default <empty>");
+            print_line("option name SyzygyProbeLimit type spin default 7 min 0 max 7");
             print_line("info string NNUE " + NNUE::status());
             print_line("info string Book " + Book::status());
             print_line("uciok");
@@ -138,6 +144,12 @@ void UCI::loop() {
                 print_line("info string Book " + Book::status());
             } else if (name == "OwnBook") {
                 Book::set_enabled(value == "true");
+            } else if (name == "SyzygyPath") {
+                Tablebases::init(value);
+            } else if (name == "SyzygyProbeLimit") {
+                int limit = 0;
+                if (parse_int(value, limit) && limit >= 0 && limit <= 7)
+                    TBCardinality = limit;
             }
         } else if (command == "evalcheck") {
             // Tymczasowy test: ocena inkrementalna vs liczba od zera.

@@ -24,6 +24,10 @@ add_executable(Basylisk
     src/perft.cpp
 )
 
+# Fathom (Syzygy probing) is plain C; compile it into the engine target.
+set_source_files_properties(external/Fathom-master/src/tbprobe.c PROPERTIES LANGUAGE C)
+target_sources(Basylisk PRIVATE external/Fathom-master/src/tbprobe.c)
+target_include_directories(Basylisk PRIVATE external/Fathom-master/src)
 target_link_libraries(Basylisk PRIVATE Threads::Threads)
 
 if(MSVC)

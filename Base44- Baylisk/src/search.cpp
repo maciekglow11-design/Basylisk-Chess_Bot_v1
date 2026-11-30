@@ -26,6 +26,10 @@ constexpr int SeeValue[PIECE_TYPE_NB] = { 100, 320, 330, 500, 900, 20000 };
 
 int LMR[MAX_PLY + 1][64];
 
+// Konfiguracja tablic końcówek Syzygy (ustawiana przez opcje UCI).
+int TBCardinality = 0;   // maksymalna liczba bierek dla probe (0 = wyłączone)
+bool TBUseRoot = true;   // probe DTZ w korzeniu wyszukiwania
+
 int value_to_tt(int value, int ply) {
     if (value >= VALUE_MATE - MAX_PLY) return value + ply;
     if (value <= -VALUE_MATE + MAX_PLY) return value - ply;
@@ -177,6 +181,27 @@ int Search::time_for_move(const SearchLimits& limits, Color stm) const {
     return std::max(1, std::min(allocation, remaining - reserve));
 }
 
+// Probe Syzygy podczas przeszukiwania. Zwraca wynik WDL w skali silnika
+// albo VALUE_NONE, gdy pozycji nie ma w tablicach.
+int Search::probe_tablebases(const Position& pos, int ply) {
+    if (TBCardinality <= 0 || !Tablebases::available())
+        return VALUE_NONE;
+    if (pos.castling_rights() != 0)
+        return VALUE_NONE;
+    if (popcount(pos.occupancy()) > TBCardinality)
+        return VALUE_NONE;
+
+    int success = 0;
+    const int wdl = Tablebases::probe_wdl(pos, success);
+    if (!success)
+        return VALUE_NONE;
+    // Wynik: wygrana +2 pionki, remis 0, porażka -2 pionki (od strony na posunięciu),
+    // skorygowany o głębokość, żeby silnik preferował szybsze wygrane.
+    if (wdl > 0) return VALUE_MATE - MAX_PLY - 1 - ply;
+    if (wdl < 0) return -(VALUE_MATE - MAX_PLY - 1 - ply);
+    return 0;
+}
+
 void Search::publish(Move move, int depth) {
     if (!move)
         return;
@@ -298,6 +323,12 @@ int Search::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
     if (!rootNode && pos.is_draw())
         return 0;
 
+    // Syzygy: dokładny wynik końcówki (WDL) w węzłach innych niż korzeń.
+    if (!rootNode && !ss->inCheck) {
+        const int tbScore = probe_tablebases(pos, ply);
+        if (tbScore != VALUE_NONE) return tbScore;
+    }
+
     const bool inCheck = pos.in_check();
     ss->inCheck = inCheck;
 
@@ -414,6 +445,23 @@ int Search::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
             }
         }
 
+        // Singular extensions: pogłębiaj ruch z TT, gdy jest wyraźnie jedynym
+        // sensownym posunięciem (sprawdzenie własnym oknem wyszukiwania).
+        int extension = 0;
+        if (!rootNode && move == ttMove && depth >= 6 && pvNode
+            && std::abs(ttValue) < VALUE_MATE - MAX_PLY && ttBound == BOUND_LOWER
+            && ttDepth >= depth - 3) {
+            const int singularBeta = alpha / 2 + beta / 2;
+            const int singularDepth = (depth - 1) / 2;
+            pos.make_move(move);
+            const int singularScore = -negamax(pos, singularDepth, -singularBeta,
+                                               -singularBeta + 1, ply + 1, cutNode, ss + 1);
+            pos.unmake_move(move);
+            if (shared->stop.load(std::memory_order_relaxed)) return 0;
+            if (singularScore < singularBeta)
+                extension = 1;
+        }
+
         if (move.flags() == FLAG_CASTLE && !pos.legal(move))
             continue;
 
@@ -428,7 +476,7 @@ int Search::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
         (ss + 1)->currentMove = move;
         (ss + 1)->movedPiece = movedPiece;
 
-        const int newDepth = depth - 1;
+        const int newDepth = depth - 1 + extension;
         int score;
 
         if (legalMoves == 1) {
@@ -707,6 +755,21 @@ void Search::go(const Position& position, const SearchLimits& limits, int thread
             best = bookMove;
             std::lock_guard<std::mutex> lock(UCIOutputMutex);
             std::cout << "info string book move " << move_to_uci(bookMove) << std::endl;
+            return;
+        }
+    }
+
+    // Syzygy: ruch z tablic DTZ w korzeniu (gwarantuje zachowanie wyniku WDL).
+    if (TBUseRoot && Tablebases::available() && TBCardinality > 0
+        && popcount(root.occupancy()) <= TBCardinality && root.castling_rights() == 0) {
+        int tbScore = 0;
+        int success = 0;
+        const Move tbMove = Tablebases::probe_root(root, tbScore, success);
+        if (success && tbMove) {
+            best = tbMove;
+            std::lock_guard<std::mutex> lock(UCIOutputMutex);
+            std::cout << "info string Syzygy root move "
+                      << move_to_uci(tbMove) << std::endl;
             return;
         }
     }

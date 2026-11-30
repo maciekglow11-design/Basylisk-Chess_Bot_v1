@@ -13,6 +13,10 @@
 #include <thread>
 #include <vector>
 
+// Konfiguracja tablic końcówek Syzygy (ustawiana przez opcje UCI).
+int TBCardinality = 0;   // maksymalna liczba bierek dla probe (0 = wyłączone)
+bool TBUseRoot = true;   // probe DTZ w korzeniu wyszukiwania
+
 namespace {
 
 constexpr int VALUE_MATE = 30000;
@@ -27,8 +31,6 @@ constexpr int SeeValue[PIECE_TYPE_NB] = { 100, 320, 330, 500, 900, 20000 };
 int LMR[MAX_PLY + 1][64];
 
 // Konfiguracja tablic końcówek Syzygy (ustawiana przez opcje UCI).
-int TBCardinality = 0;   // maksymalna liczba bierek dla probe (0 = wyłączone)
-bool TBUseRoot = true;   // probe DTZ w korzeniu wyszukiwania
 
 int value_to_tt(int value, int ply) {
     if (value >= VALUE_MATE - MAX_PLY) return value + ply;

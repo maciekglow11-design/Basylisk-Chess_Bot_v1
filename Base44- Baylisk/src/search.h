@@ -82,7 +82,6 @@ private:
     int elapsed_ms() const;
     int time_for_move(const SearchLimits& limits, Color stm) const;
     int probe_tablebases(const Position& pos, int ply);
-    int probe_tablebases(const Position& pos, int ply);
 
     int negamax(Position& pos, int depth, int alpha, int beta, int ply, bool cutNode, Stack* ss);
     int qsearch(Position& pos, int alpha, int beta, int ply, Stack* ss);

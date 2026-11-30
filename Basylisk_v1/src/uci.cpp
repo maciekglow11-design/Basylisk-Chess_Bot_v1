@@ -72,6 +72,7 @@ void UCI::loop() {
     NNUE::load_network("eval.nnue");
     Book::load("book.bin");
     std::thread worker;
+    int threads = 1;
     std::string line;
 
     while (std::getline(std::cin, line)) {
@@ -80,10 +81,10 @@ void UCI::loop() {
         input >> command;
 
         if (command == "uci") {
-            print_line("id name Basylisk 1.2");
+            print_line("id name Basylisk 2.0");
             print_line("id author maciekglow11-design");
-            print_line("option name Hash type spin default 64 min 1 max 1024");
-            print_line("option name Threads type spin default 1 min 1 max 1");
+            print_line("option name Hash type spin default 256 min 1 max 4096");
+            print_line("option name Threads type spin default 1 min 1 max 32");
             print_line("option name EvalFile type string default eval.nnue");
             print_line("option name BookFile type string default book.bin");
             print_line("option name OwnBook type check default true");
@@ -113,8 +114,8 @@ void UCI::loop() {
 
             if (name == "Hash") {
                 int megabytes = 0;
-                if (!parse_int(value, megabytes) || megabytes < 1 || megabytes > 1024) {
-                    print_line("info string Hash must be between 1 and 1024 MB");
+                if (!parse_int(value, megabytes) || megabytes < 1 || megabytes > 4096) {
+                    print_line("info string Hash must be between 1 and 4096 MB");
                     continue;
                 }
                 try {
@@ -122,8 +123,13 @@ void UCI::loop() {
                 } catch (const std::bad_alloc&) {
                     print_line("info string Unable to allocate the requested hash table");
                 }
-            } else if (name == "Threads" && value != "1") {
-                print_line("info string This build supports one search thread");
+            } else if (name == "Threads") {
+                int count = 0;
+                if (!parse_int(value, count) || count < 1 || count > 32) {
+                    print_line("info string Threads must be between 1 and 32");
+                    continue;
+                }
+                threads = count;
             } else if (name == "EvalFile") {
                 NNUE::load_network(value);
                 print_line("info string NNUE " + NNUE::status());
@@ -133,11 +139,32 @@ void UCI::loop() {
             } else if (name == "OwnBook") {
                 Book::set_enabled(value == "true");
             }
+        } else if (command == "evalcheck") {
+            // Tymczasowy test: ocena inkrementalna vs liczba od zera.
+            Position seq = position;
+            unsigned seed = 12345;
+            int bad = 0;
+            for (int i = 0; i < 400; ++i) {
+                const int incremental = Eval::evaluate(seq);
+                Position fresh;
+                fresh.set_fen(seq.fen());
+                const int fromScratch = Eval::evaluate(fresh);
+                if (incremental != fromScratch) {
+                    print_line("info string MISMATCH ply " + std::to_string(i) + " inc "
+                               + std::to_string(incremental) + " full "
+                               + std::to_string(fromScratch) + " fen " + seq.fen());
+                    ++bad;
+                }
+                Move legal[MAX_MOVES];
+                const int n = MoveGen::generate_legal(seq, legal);
+                if (n == 0) break;
+                seed = seed * 1103515245u + 12345u;
+                seq.make_move(legal[(seed >> 16) % unsigned(n)]);
+            }
+            print_line("info string evalcheck mismatches: " + std::to_string(bad));
         } else if (command == "eval") {
-            print_line("info string NNUE evaluation: "
-                       + std::to_string(NNUE::evaluate_internal(position))
-                       + " (" + std::to_string(Eval::evaluate(position))
-                       + " cp, side to move)");
+            print_line("info string NNUE evaluation: " + std::to_string(Eval::evaluate(position))
+                       + " cp (side to move)");
         } else if (command == "position") {
             stop_and_join(search, worker);
             if (!handle_position(line, position))
@@ -164,8 +191,8 @@ void UCI::loop() {
                 }
             }
 
-            worker = std::thread([&search, &position, limits]() {
-                search.go(position, limits);
+            worker = std::thread([&search, &position, limits, threads]() {
+                search.go(position, limits, threads);
                 const Move best = search.best_move();
                 print_line("bestmove " + (best ? move_to_uci(best) : std::string("0000")));
             });

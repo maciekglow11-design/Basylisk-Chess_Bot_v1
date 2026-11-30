@@ -19,20 +19,29 @@ void TranspositionTable::clear() {
 TTEntry* TranspositionTable::probe(uint64_t key, bool& found) {
     if (table.empty())
         resize(1);
-    TTEntry* e = &table[key & mask];
-    found = (e->bound != 0 && e->key == key);
-    return e;
+    TTEntry* entry = &table[key & mask];
+    found = (entry->bound != 0 && entry->key == key);
+    return entry;
 }
 
-void TranspositionTable::store(uint64_t key, int depth, int value, int bound, Move move) {
+void TranspositionTable::store(uint64_t key, int depth, int value, int bound, Move move,
+                               int eval) {
     if (table.empty())
         resize(1);
-    TTEntry* e = &table[key & mask];
-    if (e->key != key || depth >= e->depth) {
-        e->key = key;
-        e->depth = uint8_t(depth);
-        e->value = int16_t(value);
-        e->bound = uint8_t(bound);
-        e->move = move.data;
-    }
+    TTEntry* entry = &table[key & mask];
+
+    // Wpis tego samego stanu zachowujemy, gdy jest co najmniej tak głęboki;
+    // w przeciwnym razie zastępujemy, gdy jest starszy albo płytszy.
+    if (entry->key == key && depth < entry->depth && bound != 1)
+        return;
+    if (entry->key != key && entry->generation == generation && depth < entry->depth - 2)
+        return;
+
+    entry->move = move.data;
+    entry->value = int16_t(value);
+    entry->eval = int16_t(eval);
+    entry->depth = uint8_t(std::clamp(depth, 0, 255));
+    entry->bound = uint8_t(bound);
+    entry->generation = generation;
+    entry->key = key;
 }

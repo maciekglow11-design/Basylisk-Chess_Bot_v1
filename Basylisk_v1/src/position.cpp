@@ -358,6 +358,7 @@ void Position::make_move(Move move) {
     current.ep_square = SQ_NONE;
     current.captured = NO_PIECE;
     current.null_move = false;
+    current.move = move;
     current.halfmove_clock = previous.halfmove_clock + 1;
     uint64_t key = previous.key;
 
@@ -470,6 +471,7 @@ void Position::make_null_move() {
     current.ep_square = SQ_NONE;
     current.captured = NO_PIECE;
     current.null_move = true;
+    current.move = MOVE_NONE;
     uint64_t key = previous.key;
     if (previous.ep_square != SQ_NONE)
         key ^= zobrist_ep[previous.ep_square % 8];

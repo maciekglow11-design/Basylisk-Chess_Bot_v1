@@ -12,6 +12,7 @@ struct StateInfo {
     Piece captured = NO_PIECE;
     Bitboard checkers = 0;
     bool null_move = false;
+    Move move = MOVE_NONE;
 };
 
 class Position {
@@ -49,6 +50,14 @@ public:
     int halfmove_clock() const { return stateStack[stateIndex].halfmove_clock; }
     int game_ply() const { return gamePly; }
     bool is_draw() const;
+
+    // Stan ścieżki posunięć – potrzebny evaluatorowi NNUE do aktualizacji
+    // inkrementalnych (indeks, klucz i ruch, który doprowadził do pozycji).
+    int state_index() const { return stateIndex; }
+    uint64_t key_at(int index) const { return stateStack[index].key; }
+    Move move_played() const { return stateStack[stateIndex].move; }
+    Piece captured() const { return stateStack[stateIndex].captured; }
+    bool last_was_null() const { return stateStack[stateIndex].null_move; }
 
 private:
     Piece board[64];

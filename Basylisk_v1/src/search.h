@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 
 inline std::mutex UCIOutputMutex;
@@ -17,16 +18,32 @@ struct SearchLimits {
     int binc = 0;
     int movestogo = 0;
     int depth = 0;
+    uint64_t nodes = 0;
     bool infinite = false;
+};
+
+// Stan współdzielony przez wszystkie wątki jednego wyszukiwania.
+struct SearchShared {
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> nodes{0};
+    std::chrono::steady_clock::time_point start{};
+    int softLimitMs = 0;
+    int hardLimitMs = 0;
+    bool useTimeLimit = false;
+    std::atomic<int> bestDepth{0};
+    std::atomic<uint32_t> bestMove{0};
 };
 
 class Search {
 public:
     struct Stack {
-        Move pv[MAX_PLY]{};
+        Move pv[MAX_PLY];
         int pvLen = 0;
-        Move killers[2]{MOVE_NONE, MOVE_NONE};
+        Move killers[2] = { MOVE_NONE, MOVE_NONE };
+        Move currentMove = MOVE_NONE;
+        Piece movedPiece = NO_PIECE;
         int staticEval = 0;
+        bool inCheck = false;
     };
 
     void init();
@@ -34,25 +51,41 @@ public:
     void go(const Position& pos, const SearchLimits& limits, int threads = 1);
     void stop();
     Move best_move() const { return best; }
-    void wait();
+    void wait() {}
 
 private:
-    std::atomic<bool> stop_flag{false};
-    Move best = MOVE_NONE;
-    std::chrono::steady_clock::time_point start_time{};
-    int soft_limit_ms = 0;
-    int hard_limit_ms = 0;
-    bool use_time_limit = false;
-    uint64_t nodes = 0;
-    int history[COLOR_NB][SQUARE_NB][SQUARE_NB]{};
+    struct ScoredMove {
+        Move move;
+        int score = 0;
+        int seeValue = 0;
+    };
 
-    int time_for_move(const SearchLimits& limits, Color stm) const;
-    int elapsed_ms() const;
+    struct History {
+        int16_t butterfly[COLOR_NB][SQUARE_NB][SQUARE_NB];
+        int16_t continuation[PIECE_NB][SQUARE_NB][PIECE_NB][SQUARE_NB];
+        Move counter[PIECE_NB][SQUARE_NB];
+        void clear();
+    };
+
+    std::shared_ptr<SearchShared> shared;
+    std::unique_ptr<History> history;
+    Move best = MOVE_NONE;
+    int seldepth = 0;
+    bool silent = false;
+    int helperId = 0;
+
+    void run_iterative(Position pos, int maxDepth);
+    void publish(Move move, int depth);
+
     bool should_stop();
-    void iterative_deepening(Position& pos, int max_depth);
-    int negamax(Position& pos, int depth, int alpha, int beta, int ply,
-                bool pv_node, Stack* stack);
-    int quiescence(Position& pos, int alpha, int beta, int ply, Stack* stack);
-    void score_moves(const Position& pos, Move* moves, int count, Move tt_move,
-                     Stack* stack) const;
+    int elapsed_ms() const;
+    int time_for_move(const SearchLimits& limits, Color stm) const;
+
+    int negamax(Position& pos, int depth, int alpha, int beta, int ply, bool cutNode, Stack* ss);
+    int qsearch(Position& pos, int alpha, int beta, int ply, Stack* ss);
+    void score_moves(const Position& pos, ScoredMove* list, int count, Move ttMove, Stack* ss) const;
+    int history_value(const Position& pos, Move move, Stack* ss) const;
+    void update_quiet_stats(const Position& pos, Move bestMove, int depth, Stack* ss,
+                            ScoredMove* list, int tried);
+    void update_history(int16_t& entry, int bonus) const;
 };

@@ -5,9 +5,11 @@
 #include "tt.h"
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+
 
 inline std::mutex UCIOutputMutex;
 
@@ -21,22 +23,35 @@ struct SearchLimits {
     int depth = 0;
     uint64_t nodes = 0;
     bool infinite = false;
+    bool ponder = false;
 };
+
 
 // Stan współdzielony przez wszystkie wątki jednego wyszukiwania.
 struct SearchShared {
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> nodes{0};
-    std::chrono::steady_clock::time_point start{};
+    std::atomic<int64_t> startMs{0};
+
     int softLimitMs = 0;
     int hardLimitMs = 0;
     bool useTimeLimit = false;
-    std::atomic<int> bestDepth{0};
-    std::atomic<uint32_t> bestMove{0};
+    std::atomic<uint64_t> bestResult{0};
+    std::atomic<bool> pondering{false};
+    uint64_t nodeLimit = 0;
+    std::mutex ponderMutex;
+    std::condition_variable ponderCondition;
 };
+
 
 class Search {
 public:
+    struct ScoredMove {
+        Move move;
+        int score = 0;
+        int seeValue = 0;
+    };
+
     struct Stack {
         Move pv[MAX_PLY];
         int pvLen = 0;
@@ -45,22 +60,20 @@ public:
         Piece movedPiece = NO_PIECE;
         int staticEval = 0;
         bool inCheck = false;
+        Move pseudoMoves[MAX_MOVES];
+        ScoredMove scoredMoves[MAX_MOVES];
     };
 
     void init();
     void clear();
     void go(const Position& pos, const SearchLimits& limits, int threads = 1);
     void stop();
+    void ponderhit();
     Move best_move() const { return best; }
+
     void wait() {}
 
 private:
-    struct ScoredMove {
-        Move move;
-        int score = 0;
-        int seeValue = 0;
-    };
-
     struct History {
         int16_t butterfly[COLOR_NB][SQUARE_NB][SQUARE_NB];
         int16_t continuation[PIECE_NB][SQUARE_NB][PIECE_NB][SQUARE_NB];
@@ -75,7 +88,7 @@ private:
     bool silent = false;
     int helperId = 0;
 
-    void run_iterative(Position pos, int maxDepth);
+    void run_iterative(Position& pos, int maxDepth);
     void publish(Move move, int depth);
 
     bool should_stop();

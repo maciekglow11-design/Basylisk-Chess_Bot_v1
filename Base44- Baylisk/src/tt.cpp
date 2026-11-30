@@ -16,32 +16,37 @@ void TranspositionTable::clear() {
     std::fill(table.begin(), table.end(), TTEntry{});
 }
 
-TTEntry* TranspositionTable::probe(uint64_t key, bool& found) {
+TTEntry TranspositionTable::probe(uint64_t key, bool& found) {
     if (table.empty())
         resize(1);
-    TTEntry* entry = &table[key & mask];
-    found = (entry->bound != 0 && entry->key == key);
+    const size_t index = key & mask;
+    std::lock_guard<std::mutex> lock(stripes[index % stripes.size()]);
+    const TTEntry entry = table[index];
+    found = (entry.bound != 0 && entry.key == key);
     return entry;
 }
+
 
 void TranspositionTable::store(uint64_t key, int depth, int value, int bound, Move move,
                                int eval) {
     if (table.empty())
         resize(1);
-    TTEntry* entry = &table[key & mask];
+    const size_t index = key & mask;
+    std::lock_guard<std::mutex> lock(stripes[index % stripes.size()]);
+    TTEntry& entry = table[index];
 
-    // Wpis tego samego stanu zachowujemy, gdy jest co najmniej tak głęboki;
-    // w przeciwnym razie zastępujemy, gdy jest starszy albo płytszy.
-    if (entry->key == key && depth < entry->depth && bound != 1)
+    // Keep useful deep entries unless the replacement is newer or exact.
+    if (entry.key == key && depth < entry.depth && bound != 1)
         return;
-    if (entry->key != key && entry->generation == generation && depth < entry->depth - 2)
+    if (entry.key != key && entry.generation == generation && depth < entry.depth - 2)
         return;
 
-    entry->move = move.data;
-    entry->value = int16_t(value);
-    entry->eval = int16_t(eval);
-    entry->depth = uint8_t(std::clamp(depth, 0, 255));
-    entry->bound = uint8_t(bound);
-    entry->generation = generation;
-    entry->key = key;
+    entry.move = move.data;
+    entry.value = int16_t(value);
+    entry.eval = int16_t(eval);
+    entry.depth = uint8_t(std::clamp(depth, 0, 255));
+    entry.bound = uint8_t(bound);
+    entry.generation = generation;
+    entry.key = key;
+
 }

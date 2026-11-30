@@ -1,6 +1,7 @@
 #include "nnue.h"
 
 #include "filepath.h"
+#include "nnue_stockfish.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -448,6 +449,24 @@ namespace NNUE {
         networkError = "not loaded";
 
         const std::string path = FilePath::resolve(filename);
+        std::ifstream versionStream(path, std::ios::binary);
+        uint8_t versionBytes[4]{};
+        versionStream.read(reinterpret_cast<char*>(versionBytes), sizeof(versionBytes));
+        const uint32_t version = uint32_t(versionBytes[0])
+            | (uint32_t(versionBytes[1]) << 8) | (uint32_t(versionBytes[2]) << 16)
+            | (uint32_t(versionBytes[3]) << 24);
+        if (version == Stockfish2026::kFileVersion) {
+            Stockfish2026::unload_network();
+            if (!Stockfish2026::load_network(filename)) {
+                networkError = Stockfish2026::error();
+                return false;
+            }
+            networkFile = Stockfish2026::loaded_file();
+            networkError.clear();
+            return true;
+        }
+
+        Stockfish2026::unload_network();
         std::vector<uint8_t> data;
         if (!read_file(path, data)) {
             networkError = "cannot open " + path;
@@ -465,22 +484,30 @@ namespace NNUE {
         return true;
     }
 
-    bool is_loaded() { return networkLoaded; }
+    bool is_loaded() { return networkLoaded || Stockfish2026::is_loaded(); }
 
     void ensure(const Position& pos) {
-        if (networkLoaded)
+        if (Stockfish2026::is_loaded())
+            Stockfish2026::ensure(pos);
+        else if (networkLoaded)
             compute(pos);
     }
 
-    const std::string& loaded_file() { return networkFile; }
+    const std::string& loaded_file() {
+        return Stockfish2026::is_loaded() ? Stockfish2026::loaded_file() : networkFile;
+    }
 
     std::string status() {
+        if (Stockfish2026::is_loaded())
+            return Stockfish2026::status();
         if (networkLoaded)
             return networkFile + " loaded (HalfKAv2_hm 3072x2-15-32, 8 buckets)";
         return networkFile + " disabled: " + networkError;
     }
 
     int evaluate(const Position& pos) {
+        if (Stockfish2026::is_loaded())
+            return Stockfish2026::evaluate(pos);
         if (!networkLoaded)
             return 0;
 

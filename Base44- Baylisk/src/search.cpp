@@ -120,7 +120,7 @@ bool see_ge(const Position& pos, Move move, int threshold) {
 } // namespace
 
 void Search::History::clear() {
-    std::memset(this, 0, sizeof(*this));
+    *this = History{};
 }
 
 void Search::init() {
@@ -149,19 +149,38 @@ void Search::clear() {
 }
 
 void Search::stop() {
-    if (shared)
+    if (shared) {
         shared->stop.store(true, std::memory_order_relaxed);
+        shared->ponderCondition.notify_all();
+    }
+}
+
+void Search::ponderhit() {
+    if (!shared || !shared->pondering.exchange(false, std::memory_order_relaxed))
+        return;
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    shared->startMs.store(now, std::memory_order_relaxed);
+    shared->ponderCondition.notify_all();
 }
 
 int Search::elapsed_ms() const {
-    return int(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - shared->start).count());
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return int(now - shared->startMs.load(std::memory_order_relaxed));
 }
+
 
 bool Search::should_stop() {
     if (shared->stop.load(std::memory_order_relaxed))
         return true;
-    if (!silent && shared->useTimeLimit) {
+    if (shared->nodeLimit
+        && shared->nodes.load(std::memory_order_relaxed) >= shared->nodeLimit) {
+        shared->stop.store(true, std::memory_order_relaxed);
+        return true;
+    }
+    if (!silent && shared->useTimeLimit
+        && !shared->pondering.load(std::memory_order_relaxed)) {
         const uint64_t nodes = shared->nodes.load(std::memory_order_relaxed);
         if ((nodes & 1023U) == 0 && elapsed_ms() >= shared->hardLimitMs) {
             shared->stop.store(true, std::memory_order_relaxed);
@@ -170,6 +189,7 @@ bool Search::should_stop() {
     }
     return false;
 }
+
 
 int Search::time_for_move(const SearchLimits& limits, Color stm) const {
     const int remaining = stm == WHITE ? limits.wtime : limits.btime;
@@ -207,14 +227,15 @@ int Search::probe_tablebases(const Position& pos, int ply) {
 void Search::publish(Move move, int depth) {
     if (!move)
         return;
-    int current = shared->bestDepth.load(std::memory_order_relaxed);
-    while (depth > current) {
-        if (shared->bestDepth.compare_exchange_weak(current, depth, std::memory_order_relaxed)) {
-            shared->bestMove.store(move.data, std::memory_order_relaxed);
+    uint64_t current = shared->bestResult.load(std::memory_order_relaxed);
+    const uint64_t candidate = (uint64_t(uint32_t(depth)) << 32) | move.data;
+    while (depth > int(current >> 32)) {
+        if (shared->bestResult.compare_exchange_weak(current, candidate,
+                                                     std::memory_order_relaxed))
             return;
-        }
     }
 }
+
 
 void Search::update_history(int16_t& entry, int bonus) const {
     bonus = std::clamp(bonus, -1200, 1200);
@@ -325,14 +346,15 @@ int Search::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
     if (!rootNode && pos.is_draw())
         return 0;
 
-    // Syzygy: dokładny wynik końcówki (WDL) w węzłach innych niż korzeń.
-    if (!rootNode && !ss->inCheck) {
+    const bool inCheck = pos.in_check();
+    ss->inCheck = inCheck;
+
+    // Syzygy ma sens tylko wtedy, gdy pozycja nie jest szachem.
+    if (!rootNode && !inCheck) {
         const int tbScore = probe_tablebases(pos, ply);
         if (tbScore != VALUE_NONE) return tbScore;
     }
 
-    const bool inCheck = pos.in_check();
-    ss->inCheck = inCheck;
 
     alpha = std::max(alpha, -VALUE_MATE + ply);
     beta = std::min(beta, VALUE_MATE - ply - 1);
@@ -343,14 +365,15 @@ int Search::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
         ++depth;
 
     bool ttHit = false;
-    TTEntry* tte = TT.probe(pos.key(), ttHit);
-    Move ttMove = ttHit ? Move(tte->move) : MOVE_NONE;
+    const TTEntry tte = TT.probe(pos.key(), ttHit);
+    Move ttMove = ttHit ? Move(tte.move) : MOVE_NONE;
     if (ttMove && (ttMove.from() >= 64 || ttMove.to() >= 64))
         ttMove = MOVE_NONE;
 
-    const int ttValue = ttHit ? value_from_tt(tte->value, ply) : VALUE_NONE;
-    const int ttBound = ttHit ? tte->bound : BOUND_NONE;
-    const int ttDepth = ttHit ? tte->depth : 0;
+    const int ttValue = ttHit ? value_from_tt(tte.value, ply) : VALUE_NONE;
+    const int ttBound = ttHit ? int(tte.bound) : int(BOUND_NONE);
+
+    const int ttDepth = ttHit ? tte.depth : 0;
 
     if (!pvNode && ttHit && ttDepth >= depth
         && (ttBound == BOUND_EXACT || (ttBound == BOUND_LOWER && ttValue >= beta)
@@ -360,8 +383,8 @@ int Search::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
     int staticEval;
     if (inCheck)
         staticEval = VALUE_NONE;
-    else if (ttHit && tte->eval != VALUE_NONE)
-        staticEval = tte->eval;
+    else if (ttHit && tte.eval != VALUE_NONE)
+        staticEval = tte.eval;
     else
         staticEval = Eval::evaluate(pos);
     ss->staticEval = staticEval;
@@ -402,8 +425,8 @@ int Search::negamax(Position& pos, int depth, int alpha, int beta, int ply, bool
     if (depth >= 4 && !ttMove && !inCheck)
         --depth;
 
-    Move pseudo[MAX_MOVES];
-    ScoredMove list[MAX_MOVES];
+    Move* pseudo = ss->pseudoMoves;
+    ScoredMove* list = ss->scoredMoves;
     const int count = MoveGen::generate_pseudo(pos, pseudo);
     for (int i = 0; i < count; ++i)
         list[i].move = pseudo[i];
@@ -555,14 +578,14 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, Stack* ss) {
     ss->inCheck = inCheck;
 
     bool ttHit = false;
-    TTEntry* tte = TT.probe(pos.key(), ttHit);
-    Move ttMove = ttHit ? Move(tte->move) : MOVE_NONE;
+    const TTEntry tte = TT.probe(pos.key(), ttHit);
+    Move ttMove = ttHit ? Move(tte.move) : MOVE_NONE;
     if (ttMove && (ttMove.from() >= 64 || ttMove.to() >= 64))
         ttMove = MOVE_NONE;
-    if (ttHit && tte->depth == 0) {
-        const int value = value_from_tt(tte->value, ply);
-        if (tte->bound == BOUND_EXACT || (tte->bound == BOUND_LOWER && value >= beta)
-            || (tte->bound == BOUND_UPPER && value <= alpha))
+    if (ttHit && tte.depth == 0) {
+        const int value = value_from_tt(tte.value, ply);
+        if (tte.bound == BOUND_EXACT || (tte.bound == BOUND_LOWER && value >= beta)
+            || (tte.bound == BOUND_UPPER && value <= alpha))
             return value;
     }
 
@@ -579,8 +602,8 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, Stack* ss) {
     }
     const int originalAlpha = alpha;
 
-    Move pseudo[MAX_MOVES];
-    ScoredMove list[MAX_MOVES];
+    Move* pseudo = ss->pseudoMoves;
+    ScoredMove* list = ss->scoredMoves;
     const int count = MoveGen::generate_pseudo(pos, pseudo, !inCheck);
     for (int i = 0; i < count; ++i)
         list[i].move = pseudo[i];
@@ -659,13 +682,15 @@ int Search::qsearch(Position& pos, int alpha, int beta, int ply, Stack* ss) {
     return bestScore;
 }
 
-void Search::run_iterative(Position pos, int maxDepth) {
-    Stack stack[MAX_PLY + 4]{};
-    Stack* rootStack = stack + 2;
+void Search::run_iterative(Position& pos, int maxDepth) {
+    auto stack = std::make_unique<Stack[]>(MAX_PLY + 4);
+    Stack* rootStack = stack.get() + 2;
 
     int previousScore = 0;
     int completed = 0;
+    Move previousRootMove = MOVE_NONE;
     const int startDepth = helperId > 0 ? 1 + (helperId % 3) : 1;
+
 
     for (int depth = startDepth; depth <= maxDepth; ++depth) {
         seldepth = 0;
@@ -694,10 +719,22 @@ void Search::run_iterative(Position pos, int maxDepth) {
             }
         }
 
+        const Move rootMove = rootStack->pvLen > 0 ? rootStack->pv[0] : MOVE_NONE;
+        const bool unstable = completed > 0
+            && ((previousRootMove && rootMove != previousRootMove)
+                || std::abs(score - previousScore) >= 90);
+        if (!silent && unstable && shared->useTimeLimit
+            && !shared->pondering.load(std::memory_order_relaxed)
+            && shared->softLimitMs < shared->hardLimitMs) {
+            shared->softLimitMs = std::min(shared->hardLimitMs,
+                shared->softLimitMs + std::max(5, shared->softLimitMs / 4));
+        }
+        if (rootMove)
+            publish(rootMove, depth);
+        previousRootMove = rootMove;
         completed = depth;
         previousScore = score;
-        if (rootStack->pvLen > 0)
-            publish(rootStack->pv[0], depth);
+
 
         if (!silent) {
             const uint64_t nodes = shared->nodes.load(std::memory_order_relaxed);
@@ -725,8 +762,10 @@ void Search::run_iterative(Position pos, int maxDepth) {
 
         if (std::abs(score) > VALUE_MATE - MAX_PLY)
             return;
-        if (!silent && shared->useTimeLimit && shared->softLimitMs > 0
-            && elapsed_ms() >= shared->softLimitMs && depth >= 5)
+        if (!silent && shared->useTimeLimit
+            && !shared->pondering.load(std::memory_order_relaxed)
+            && shared->softLimitMs > 0 && elapsed_ms() >= shared->softLimitMs && depth >= 5)
+
             return;
     }
 }
@@ -738,27 +777,46 @@ void Search::go(const Position& position, const SearchLimits& limits, int thread
     shared = std::make_shared<SearchShared>();
     shared->stop.store(false, std::memory_order_relaxed);
     shared->nodes.store(0, std::memory_order_relaxed);
-    shared->start = std::chrono::steady_clock::now();
-    shared->bestDepth.store(0, std::memory_order_relaxed);
-    shared->bestMove.store(0, std::memory_order_relaxed);
+    const auto startMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    shared->startMs.store(startMs, std::memory_order_relaxed);
+    shared->bestResult.store(0, std::memory_order_relaxed);
+    shared->pondering.store(limits.ponder, std::memory_order_relaxed);
+    shared->nodeLimit = limits.nodes;
     seldepth = 0;
 
-    Position root = position;
+
+    auto rootStorage = std::make_unique<Position>(position);
+    Position& root = *rootStorage;
     Move legal[MAX_MOVES];
     const int legalCount = MoveGen::generate_legal(root, legal);
     if (legalCount == 0)
         return;
     best = legal[0];
+    const auto waitForPonder = [&] {
+        if (!shared->pondering.load(std::memory_order_relaxed))
+            return;
+        std::unique_lock<std::mutex> lock(shared->ponderMutex);
+        shared->ponderCondition.wait(lock, [&] {
+            return shared->stop.load(std::memory_order_relaxed)
+                || !shared->pondering.load(std::memory_order_relaxed);
+        });
+    };
 
     // Ruch z książki Polyglot (jeśli wczytana i włączona opcją OwnBook).
+
     if (Book::enabled()) {
         const Move bookMove = Book::probe(root);
         if (bookMove) {
             best = bookMove;
-            std::lock_guard<std::mutex> lock(UCIOutputMutex);
-            std::cout << "info string book move " << move_to_uci(bookMove) << std::endl;
+            {
+                std::lock_guard<std::mutex> lock(UCIOutputMutex);
+                std::cout << "info string book move " << move_to_uci(bookMove) << std::endl;
+            }
+            waitForPonder();
             return;
         }
+
     }
 
     // Syzygy: ruch z tablic DTZ w korzeniu (gwarantuje zachowanie wyniku WDL).
@@ -769,11 +827,15 @@ void Search::go(const Position& position, const SearchLimits& limits, int thread
         const Move tbMove = Tablebases::probe_root(root, tbScore, success);
         if (success && tbMove) {
             best = tbMove;
-            std::lock_guard<std::mutex> lock(UCIOutputMutex);
-            std::cout << "info string Syzygy root move "
-                      << move_to_uci(tbMove) << std::endl;
+            {
+                std::lock_guard<std::mutex> lock(UCIOutputMutex);
+                std::cout << "info string Syzygy root move "
+                          << move_to_uci(tbMove) << std::endl;
+            }
+            waitForPonder();
             return;
         }
+
     }
 
     const int maxDepth = limits.depth > 0 ? std::min(limits.depth, MAX_PLY_SEARCH)
@@ -785,10 +847,16 @@ void Search::go(const Position& position, const SearchLimits& limits, int thread
     } else if (!limits.infinite && limits.depth <= 0) {
         const int allocation = time_for_move(limits, root.side_to_move());
         if (allocation > 0) {
+            const int remaining = root.side_to_move() == WHITE ? limits.wtime : limits.btime;
+            const int increment = root.side_to_move() == WHITE ? limits.winc : limits.binc;
+            const int reserve = std::min(remaining / 20, 40 + increment / 2);
+            const int hardBudget = std::max(1, remaining - reserve);
             shared->useTimeLimit = true;
             shared->softLimitMs = allocation;
-            shared->hardLimitMs = std::min(allocation * 2, allocation + 50);
+            shared->hardLimitMs = int(std::min<int64_t>(hardBudget,
+                int64_t(allocation) + std::max(5, allocation / 2)));
         }
+
     }
 
     threads = std::clamp(threads, 1, 32);
@@ -802,19 +870,28 @@ void Search::go(const Position& position, const SearchLimits& limits, int thread
         worker->helperId = i;
         worker->silent = true;
         worker->history = std::make_unique<History>();
-        Position copy = root;
-        helpers.emplace_back([worker, copy, maxDepth]() mutable {
-            worker->run_iterative(copy, maxDepth);
+        auto copy = std::make_shared<Position>(root);
+        helpers.emplace_back([worker, copy, maxDepth]() {
+            worker->run_iterative(*copy, maxDepth);
         });
     }
 
     run_iterative(root, maxDepth);
 
+    if (shared->pondering.load(std::memory_order_relaxed)) {
+        std::unique_lock<std::mutex> lock(shared->ponderMutex);
+        shared->ponderCondition.wait(lock, [&] {
+            return shared->stop.load(std::memory_order_relaxed)
+                || !shared->pondering.load(std::memory_order_relaxed);
+        });
+    }
+
     shared->stop.store(true, std::memory_order_relaxed);
     for (auto& helper : helpers)
         helper.join();
 
-    const Move published(shared->bestMove.load(std::memory_order_relaxed));
+    const Move published(uint32_t(shared->bestResult.load(std::memory_order_relaxed)));
     if (published)
         best = published;
+
 }

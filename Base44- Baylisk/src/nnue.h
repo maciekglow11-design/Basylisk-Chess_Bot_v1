@@ -3,11 +3,8 @@
 #include "position.h"
 #include <string>
 
-// Ocena pozycji siecią NNUE.
-//
-// Obsługiwana architektura: HalfKAv2_hm(Friend) [22528 -> 1536x2] z warstwami
-// 15 -> 32 -> 1 i ośmioma "kubełkami" wyjściowymi wybieranymi po liczbie bierek,
-// czyli nowoczesne pliki ".nnue" (format 0x7AF32F20, m.in. sieci Stockfisha 16/17).
+// Ocena pozycji siecią NNUE. Obsługuje starszy format HalfKAv2_hm oraz aktualny
+// format Stockfisha K32H3 / FullThreats / PP_3Wide (1024-32-32, 192 zestawy warstw).
 namespace NNUE {
     // Wczytuje plik sieci. Zwraca false (i wyłącza NNUE), gdy plik nie istnieje
     // albo nie jest obsługiwaną siecią.

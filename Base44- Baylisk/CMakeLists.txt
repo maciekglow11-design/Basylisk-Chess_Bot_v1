@@ -18,6 +18,7 @@ add_executable(Basylisk
     src/search.cpp
     src/uci.cpp
     src/nnue.cpp
+    src/nnue_stockfish.cpp
     src/tbprobe.cpp
     src/book.cpp
     src/params.cpp

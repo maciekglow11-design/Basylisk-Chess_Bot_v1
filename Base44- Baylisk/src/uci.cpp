@@ -146,7 +146,13 @@ void UCI::loop() {
                 Book::set_enabled(value == "true");
             } else if (name == "SyzygyPath") {
                 Tablebases::init(value);
+                if (Tablebases::available())
+                    print_line("info string Syzygy ready, up to "
+                               + std::to_string(Tablebases::max_cardinality()) + " pieces");
+                else
+                    print_line("info string Syzygy unavailable: no tablebases found");
             } else if (name == "SyzygyProbeLimit") {
+
                 int limit = 0;
                 if (parse_int(value, limit) && limit >= 0 && limit <= 7)
                     TBCardinality = limit;
@@ -195,12 +201,30 @@ void UCI::loop() {
                 else if (token == "binc") target = &limits.binc;
                 else if (token == "movestogo") target = &limits.movestogo;
                 else if (token == "infinite") limits.infinite = true;
+                else if (token == "ponder") limits.ponder = true;
+                else if (token == "nodes") {
+                    std::string value;
+                    uint64_t nodeLimit = 0;
+                    if (!(input >> value)) {
+                        print_line("info string Invalid go nodes limit");
+                        continue;
+                    }
+                    const auto parsed = std::from_chars(value.data(), value.data() + value.size(),
+                                                        nodeLimit);
+                    if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()
+                        || nodeLimit == 0) {
+                        print_line("info string Invalid go nodes limit");
+                        continue;
+                    }
+                    limits.nodes = nodeLimit;
+                }
                 if (target) {
                     if (!(input >> *target) || *target < 0) {
                         *target = 0;
                         print_line("info string Invalid go limit");
                     }
                 }
+
             }
 
             worker = std::thread([&search, &position, limits, threads]() {
@@ -208,8 +232,11 @@ void UCI::loop() {
                 const Move best = search.best_move();
                 print_line("bestmove " + (best ? move_to_uci(best) : std::string("0000")));
             });
+        } else if (command == "ponderhit") {
+            search.ponderhit();
         } else if (command == "stop") {
             stop_and_join(search, worker);
+
         } else if (command == "quit") {
             stop_and_join(search, worker);
             break;

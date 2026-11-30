@@ -80,7 +80,7 @@ void UCI::loop() {
         input >> command;
 
         if (command == "uci") {
-            print_line("id name Basylisk 1.1");
+            print_line("id name Basylisk 1.2");
             print_line("id author maciekglow11-design");
             print_line("option name Hash type spin default 64 min 1 max 1024");
             print_line("option name Threads type spin default 1 min 1 max 1");

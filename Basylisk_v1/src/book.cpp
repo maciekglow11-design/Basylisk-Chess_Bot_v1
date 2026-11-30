@@ -371,6 +371,18 @@ Move probe(const Position& pos) {
     if (candidates.empty())
         return MOVE_NONE;
 
+    // Odrzuć ruchy wyraźnie słabsze od najczęstszego w tej pozycji (mniej niż
+    // 5% jego wagi), żeby książka nie wyprowadzała silnika na boczne ścieżki.
+    int maxWeight = 0;
+    for (const Candidate& candidate : candidates)
+        maxWeight = std::max(maxWeight, candidate.weight);
+    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+        [maxWeight](const Candidate& candidate) {
+            return candidate.weight * 20 < maxWeight;
+        }), candidates.end());
+    if (candidates.empty())
+        return MOVE_NONE;
+
     uint64_t total = 0;
     for (const Candidate& candidate : candidates)
         total += static_cast<uint64_t>(candidate.weight);

@@ -40,12 +40,14 @@ private:
     std::atomic<bool> stop_flag{false};
     Move best = MOVE_NONE;
     std::chrono::steady_clock::time_point start_time{};
+    int soft_limit_ms = 0;
     int hard_limit_ms = 0;
     bool use_time_limit = false;
     uint64_t nodes = 0;
     int history[COLOR_NB][SQUARE_NB][SQUARE_NB]{};
 
     int time_for_move(const SearchLimits& limits, Color stm) const;
+    int elapsed_ms() const;
     bool should_stop();
     void iterative_deepening(Position& pos, int max_depth);
     int negamax(Position& pos, int depth, int alpha, int beta, int ply,

@@ -179,10 +179,11 @@ bool Search::should_stop() {
         shared->stop.store(true, std::memory_order_relaxed);
         return true;
     }
-    if (!silent && shared->useTimeLimit
+    if (!silent && shared->useTimeLimit.load(std::memory_order_relaxed)
         && !shared->pondering.load(std::memory_order_relaxed)) {
         const uint64_t nodes = shared->nodes.load(std::memory_order_relaxed);
-        if ((nodes & 1023U) == 0 && elapsed_ms() >= shared->hardLimitMs) {
+        if ((nodes & 1023U) == 0
+            && elapsed_ms() >= shared->hardLimitMs.load(std::memory_order_relaxed)) {
             shared->stop.store(true, std::memory_order_relaxed);
             return true;
         }
@@ -723,11 +724,14 @@ void Search::run_iterative(Position& pos, int maxDepth) {
         const bool unstable = completed > 0
             && ((previousRootMove && rootMove != previousRootMove)
                 || std::abs(score - previousScore) >= 90);
-        if (!silent && unstable && shared->useTimeLimit
-            && !shared->pondering.load(std::memory_order_relaxed)
-            && shared->softLimitMs < shared->hardLimitMs) {
-            shared->softLimitMs = std::min(shared->hardLimitMs,
-                shared->softLimitMs + std::max(5, shared->softLimitMs / 4));
+        if (!silent && unstable
+            && shared->useTimeLimit.load(std::memory_order_relaxed)
+            && !shared->pondering.load(std::memory_order_relaxed)) {
+            const int softLimit = shared->softLimitMs.load(std::memory_order_relaxed);
+            const int hardLimit = shared->hardLimitMs.load(std::memory_order_relaxed);
+            if (softLimit < hardLimit)
+                shared->softLimitMs.store(std::min(hardLimit,
+                    softLimit + std::max(5, softLimit / 4)), std::memory_order_relaxed);
         }
         if (rootMove)
             publish(rootMove, depth);
@@ -762,15 +766,17 @@ void Search::run_iterative(Position& pos, int maxDepth) {
 
         if (std::abs(score) > VALUE_MATE - MAX_PLY)
             return;
-        if (!silent && shared->useTimeLimit
+        if (!silent && shared->useTimeLimit.load(std::memory_order_relaxed)
             && !shared->pondering.load(std::memory_order_relaxed)
-            && shared->softLimitMs > 0 && elapsed_ms() >= shared->softLimitMs && depth >= 5)
+            && shared->softLimitMs.load(std::memory_order_relaxed) > 0
+            && elapsed_ms() >= shared->softLimitMs.load(std::memory_order_relaxed) && depth >= 5)
 
             return;
     }
 }
 
 void Search::go(const Position& position, const SearchLimits& limits, int threads) {
+    best = MOVE_NONE;
     if (!history)
         history = std::make_unique<History>();
 
@@ -841,9 +847,9 @@ void Search::go(const Position& position, const SearchLimits& limits, int thread
     const int maxDepth = limits.depth > 0 ? std::min(limits.depth, MAX_PLY_SEARCH)
                                           : MAX_PLY_SEARCH;
     if (!limits.infinite && limits.movetime > 0) {
-        shared->useTimeLimit = true;
-        shared->softLimitMs = limits.movetime;
-        shared->hardLimitMs = limits.movetime;
+        shared->useTimeLimit.store(true, std::memory_order_relaxed);
+        shared->softLimitMs.store(limits.movetime, std::memory_order_relaxed);
+        shared->hardLimitMs.store(limits.movetime, std::memory_order_relaxed);
     } else if (!limits.infinite && limits.depth <= 0) {
         const int allocation = time_for_move(limits, root.side_to_move());
         if (allocation > 0) {
@@ -851,10 +857,11 @@ void Search::go(const Position& position, const SearchLimits& limits, int thread
             const int increment = root.side_to_move() == WHITE ? limits.winc : limits.binc;
             const int reserve = std::min(remaining / 20, 40 + increment / 2);
             const int hardBudget = std::max(1, remaining - reserve);
-            shared->useTimeLimit = true;
-            shared->softLimitMs = allocation;
-            shared->hardLimitMs = int(std::min<int64_t>(hardBudget,
-                int64_t(allocation) + std::max(5, allocation / 2)));
+            shared->useTimeLimit.store(true, std::memory_order_relaxed);
+            shared->softLimitMs.store(allocation, std::memory_order_relaxed);
+            shared->hardLimitMs.store(int(std::min<int64_t>(hardBudget,
+                int64_t(allocation) + std::max(5, allocation / 2))),
+                std::memory_order_relaxed);
         }
 
     }

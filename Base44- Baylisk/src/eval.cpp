@@ -63,13 +63,83 @@ namespace Eval {
         return score;
     }
 
+    static int castling_phase(const Position& pos) {
+        int material = 0;
+        for (PieceType type : {PAWN, KNIGHT, BISHOP, ROOK, QUEEN})
+            material += PieceValue[type] * popcount(pos.pieces(type));
+        return std::clamp(material * 100 / 8000, 0, 100);
+    }
+
+    static int castling_development_bonus(const Position& pos, Color color, int phase) {
+        if (!phase)
+            return 0;
+
+        const bool white = color == WHITE;
+        const Square home = white ? SQ_E1 : SQ_E8;
+        const Square king = pos.king_square(color);
+        const Piece rook = make_piece(color, ROOK);
+        const int rights = pos.castling_rights();
+        const int kingside_right = white ? 1 : 4;
+        const int queenside_right = white ? 2 : 8;
+        int bonus = 0;
+
+        if (king == home) {
+            bool can_castle_now = false;
+            const Bitboard occupied = pos.occupancy();
+            const bool king_safe = !pos.is_attacked(home, ~color);
+
+            if ((rights & kingside_right)
+                && pos.piece_on(white ? SQ_H1 : SQ_H8) == rook) {
+                bonus += 20;
+                const Square transit = white ? SQ_F1 : SQ_F8;
+                const Square destination = white ? SQ_G1 : SQ_G8;
+                if (king_safe
+                    && !(occupied & (square_bb(transit) | square_bb(destination)))
+                    && !pos.is_attacked(transit, ~color)
+                    && !pos.is_attacked(destination, ~color))
+                    can_castle_now = true;
+            }
+            if ((rights & queenside_right)
+                && pos.piece_on(white ? SQ_A1 : SQ_A8) == rook) {
+                bonus += 20;
+                const Square transit = white ? SQ_D1 : SQ_D8;
+                const Square destination = white ? SQ_C1 : SQ_C8;
+                const Square b_file = white ? SQ_B1 : SQ_B8;
+                if (king_safe
+                    && !(occupied & (square_bb(transit) | square_bb(destination)
+                                     | square_bb(b_file)))
+                    && !pos.is_attacked(transit, ~color)
+                    && !pos.is_attacked(destination, ~color))
+                    can_castle_now = true;
+            }
+            if (can_castle_now)
+                bonus += 20;
+        } else if ((king == (white ? SQ_G1 : SQ_G8)
+                    && pos.piece_on(white ? SQ_F1 : SQ_F8) == rook)
+                   || (king == (white ? SQ_C1 : SQ_C8)
+                       && pos.piece_on(white ? SQ_D1 : SQ_D8) == rook)) {
+            bonus = 70;
+        }
+
+        return bonus * phase / 100;
+    }
+
     int evaluate(const Position& pos) {
-        // Sieć NNUE (plik eval.nnue) ma pierwszeństwo; heurystyka poniżej
-        // działa tylko wtedy, gdy sieć nie jest wczytana.
-        if (NNUE::is_loaded())
-            return NNUE::evaluate(pos);
+        const int phase = castling_phase(pos);
+        const int castlingBonus[2] = {
+            castling_development_bonus(pos, WHITE, phase),
+            castling_development_bonus(pos, BLACK, phase),
+        };
+        // NNUE does not encode castling rights, so add their value on top.
+        if (NNUE::is_loaded()) {
+            const int castlingEval = castlingBonus[WHITE] - castlingBonus[BLACK];
+            // NNUE already returns a side-to-move score; orient only the handcrafted bonus.
+            return NNUE::evaluate(pos)
+                + (pos.side_to_move() == WHITE ? castlingEval : -castlingEval);
+        }
 
         int score[2] = {0, 0};
+
         for (Color c : {WHITE, BLACK}) {
             for (int p = PAWN; p <= KING; ++p) {
                 const PieceType pt = PieceType(p);
@@ -82,6 +152,7 @@ namespace Eval {
             }
             score[c] += evaluate_pawns(pos, c);
             score[c] += evaluate_mobility(pos, c);
+            score[c] += castlingBonus[c];
             // Bezpieczeństwo króla
             Square ksq = pos.king_square(c);
             int kr = ksq / 8;

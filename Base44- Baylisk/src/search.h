@@ -33,9 +33,9 @@ struct SearchShared {
     std::atomic<uint64_t> nodes{0};
     std::atomic<int64_t> startMs{0};
 
-    int softLimitMs = 0;
-    int hardLimitMs = 0;
-    bool useTimeLimit = false;
+    std::atomic<int> softLimitMs{0};
+    std::atomic<int> hardLimitMs{0};
+    std::atomic<bool> useTimeLimit{false};
     std::atomic<uint64_t> bestResult{0};
     std::atomic<bool> pondering{false};
     uint64_t nodeLimit = 0;

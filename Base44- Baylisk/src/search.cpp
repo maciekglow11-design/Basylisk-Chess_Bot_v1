@@ -776,6 +776,7 @@ void Search::run_iterative(Position& pos, int maxDepth) {
 }
 
 void Search::go(const Position& position, const SearchLimits& limits, int threads) {
+    best = MOVE_NONE;
     if (!history)
         history = std::make_unique<History>();
 

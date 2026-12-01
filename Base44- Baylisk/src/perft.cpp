@@ -1,7 +1,9 @@
 // perft.cpp
 #include "perft.h"
+#include "book.h"
 #include "eval.h"
 #include "movegen.h"
+#include "search.h"
 #include "uci.h"
 
 #include <iostream>
@@ -34,7 +36,13 @@ void run_perft_suite() {
     };
 
     std::cout << "Running perft suite...\n";
+    Position initial_position;
+    initial_position.set_startpos();
+    if (Book::key(initial_position) != 0x463B96181691FC9CULL)
+        throw std::runtime_error("Polyglot key does not match the standard start position");
+
     for (const auto& t : tests) {
+
         Position pos;
         if (!pos.set_fen(t.fen))
             throw std::runtime_error("Invalid FEN in perft test");
@@ -121,6 +129,30 @@ void run_perft_suite() {
     if (!attacked_castle_position.set_fen("r3k2r/8/8/8/8/5r2/8/R3K2R w KQkq - 0 1")
         || has_castle(attacked_castle_position, SQ_E1, SQ_G1))
         throw std::runtime_error("Castling through an attacked square was allowed");
+
+    Search terminal_search;
+    Position search_start;
+    search_start.set_startpos();
+    SearchLimits one_ply;
+    one_ply.depth = 1;
+    terminal_search.go(search_start, one_ply);
+    if (!terminal_search.best_move())
+        throw std::runtime_error("Search did not return a move in the starting position");
+
+    for (const char* fen : {
+             "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1",
+             "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+         }) {
+        Position terminal;
+        if (!terminal.set_fen(fen))
+            throw std::runtime_error("Could not create terminal search test position");
+        Move legal[MAX_MOVES];
+        if (MoveGen::generate_legal(terminal, legal) != 0)
+            throw std::runtime_error("Terminal search test position has legal moves");
+        terminal_search.go(terminal, SearchLimits{});
+        if (terminal_search.best_move())
+            throw std::runtime_error("Search returned a stale move from a previous position");
+    }
 
     std::cout << "All perft tests passed.\n";
 }
